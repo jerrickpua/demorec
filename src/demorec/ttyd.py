@@ -105,18 +105,22 @@ def _build_ttyd_cmd(ttyd_path: str, port: int, session_name: str | None = None) 
     if session_name:
         # Use tmux for persistent sessions - attach to existing session
         # The session should be pre-created by ensure_tmux_session()
-        return base + ["tmux", "attach-session", "-t", f"demorec-{session_name}"]
+        return base + ["tmux", "attach-session", "-t", f"=demorec-{session_name}"]
     # Non-persistent: use --once for clean exit
     return base + ["--once", "/bin/bash", "--norc", "--noprofile"]
 
 
 def _tmux_session_exists(tmux_session: str) -> bool:
     """Check if a tmux session exists."""
-    result = subprocess.run(["tmux", "has-session", "-t", tmux_session], capture_output=True)
+    # "=" matches the whole name. Without it, tmux also accepts a longer one.
+    target = f"={tmux_session}"
+    result = subprocess.run(["tmux", "has-session", "-t", target], capture_output=True)
     return result.returncode == 0
 
 
-def _create_tmux_session(tmux_session: str) -> None:  # length-ok: subprocess calls
+def _create_tmux_session(  # length-ok: subprocess calls
+    tmux_session: str, env: dict[str, str] | None
+) -> None:
     """Create a new tmux session with clean shell environment."""
     cmd = [
         "tmux",
@@ -126,19 +130,21 @@ def _create_tmux_session(tmux_session: str) -> None:  # length-ok: subprocess ca
         tmux_session,
         "/usr/bin/env",
         "PS1=$ ",
+        *(f"{name}={value}" for name, value in (env or {}).items()),
         "/bin/bash",
         "--norc",
         "--noprofile",
     ]
     subprocess.run(cmd, env=make_clean_env(), capture_output=True)
-    subprocess.run(["tmux", "set-option", "-t", tmux_session, "status", "off"], capture_output=True)
+    target = f"={tmux_session}:"  # set-option takes a pane target
+    subprocess.run(["tmux", "set-option", "-t", target, "status", "off"], capture_output=True)
 
 
-def ensure_tmux_session(session_name: str) -> None:
+def ensure_tmux_session(session_name: str, env: dict[str, str] | None = None) -> None:
     """Ensure a tmux session exists, creating it if needed."""
     tmux_session = f"demorec-{session_name}"
     if not _tmux_session_exists(tmux_session):
-        _create_tmux_session(tmux_session)
+        _create_tmux_session(tmux_session, env)
 
 
 def stop_ttyd(process: subprocess.Popen | None) -> None:

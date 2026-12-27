@@ -1,0 +1,44 @@
+1
+00:00:00,001 --> 00:00:41,040
+Create an order and check the discount
+
+2
+00:00:04,320 --> 00:00:07,320
+Step 1/5: Open the order form
+
+3
+00:00:07,320 --> 00:00:21,891
+Step 2/5: Send the order through the REST API
+
+4
+00:00:18,887 --> 00:00:21,891
+The response echoes the payload and gives the time the app received it
+
+5
+00:00:21,891 --> 00:00:30,360
+Step 3/5: Verify the stored order
+
+6
+00:00:26,690 --> 00:00:30,360
+PASS create-order: Order 1 holds 2 x coffee, sent 2 x coffee
+
+7
+00:00:30,360 --> 00:00:34,120
+Step 4/5: Return to the browser and find the order
+
+8
+00:00:34,120 --> 00:00:41,040
+Step 5/5: Verify the 10% discount
+
+9
+00:00:34,121 --> 00:00:41,040
+This check fails on purpose: the app charges the full price
+
+10
+00:00:37,912 --> 00:00:41,040
+FAIL order-discount: Total is 9.00, expected 8.10 after the discount
+
+11
+00:00:41,040 --> 00:00:46,040
+Summary: FAIL (1 passed, 1 failed)
+

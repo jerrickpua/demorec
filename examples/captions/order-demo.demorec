@@ -1,0 +1,51 @@
+# Caption demo: a browser form, a REST request, two external checks and a summary.
+# Run from this directory: demorec record order-demo.demorec
+
+Output order-demo.mp4
+Set Width 1280
+Set Height 720
+Set CaptionMinDuration 3s
+
+@title "Create an order and check the discount"
+
+# Start the app in its own terminal session
+@mode terminal
+name server
+
+Type "python3 app.py"
+Enter
+Sleep 2s
+
+@mode browser
+@step "Open the order form"
+Navigate "http://127.0.0.1:8765/"
+Sleep 2s
+
+@mode terminal
+rows 30
+
+@step "Send the order through the REST API"
+Type "date -u; curl -i -H 'Content-Type: application/json' -d '{\"item\":\"coffee\",\"quantity\":2,\"discount\":0.1}' http://127.0.0.1:8765/orders"
+Enter
+@caption "The response echoes the payload and gives the time the app received it"
+Sleep 3s
+@step "Verify the stored order"
+Type "clear; python3 verify.py create-order"
+Enter
+@result "create-order"
+Sleep 3s
+
+@mode browser
+@step "Return to the browser and find the order"
+Navigate "http://127.0.0.1:8765/"
+Sleep 3s
+
+@mode terminal
+@step "Verify the 10% discount"
+@caption "This check fails on purpose: the app charges the full price"
+Type "clear; python3 verify.py order-discount"
+Enter
+@result "order-discount"
+Sleep 3s
+
+@summary 5s

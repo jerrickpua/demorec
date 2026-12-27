@@ -13,3 +13,7 @@ __pycache__/
 
 # Allow demo videos
 !demo/*.mp4
+!examples/captions/*.mp4
+
+# Verifier results of captioned recordings
+*.results-*/

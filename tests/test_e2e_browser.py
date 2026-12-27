@@ -71,6 +71,19 @@ def run_demorec(script_content: str, output_name: str = "test_output.mp4"):
         }
 
 
+@pytest.fixture
+def heading_page_url(tmp_path):
+    """A local page with a visible h1 that is tall enough to scroll."""
+    page = tmp_path / "page.html"
+    page.write_text(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        "<title>Browser fixture</title></head>"
+        '<body style="min-height: 2000px"><h1>Browser fixture</h1></body></html>',
+        encoding="utf-8",
+    )
+    return page.as_uri()
+
+
 class TestBrowserMode:
     """Test standalone browser mode recording."""
     
@@ -89,14 +102,14 @@ Sleep 1s
         assert result["output_exists"], "Output video not created"
         assert result["output_size"] > 0, "Output video is empty"
 
-    def test_browser_highlight_scroll(self):
+    def test_browser_highlight_scroll(self, heading_page_url):
         """Test Highlight, Unhighlight, and Scroll commands."""
-        script = '''Output test_output.mp4
+        script = f'''Output test_output.mp4
 Set Width 1280
 Set Height 720
 
 @mode browser
-Navigate "https://example.com"
+Navigate "{heading_page_url}"
 Sleep 1s
 Highlight "h1"
 Sleep 0.5s
@@ -108,14 +121,14 @@ Sleep 0.5s
         assert result["returncode"] == 0, f"Failed:\nstdout: {result['stdout']}\nstderr: {result['stderr']}"
         assert result["output_exists"], "Output video not created"
 
-    def test_browser_wait(self):
+    def test_browser_wait(self, heading_page_url):
         """Test Wait command."""
-        script = '''Output test_output.mp4
+        script = f'''Output test_output.mp4
 Set Width 1280
 Set Height 720
 
 @mode browser
-Navigate "https://example.com"
+Navigate "{heading_page_url}"
 Wait "h1"
 Sleep 0.5s
 '''

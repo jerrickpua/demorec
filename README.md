@@ -255,6 +255,9 @@ demorec checkpoints script.demorec
 demorec checkpoints script.demorec --format json
 ```
 
+Captioned scripts also print each caption with its start and end time. See
+[Captions](#captions).
+
 ### Terminal Sizing
 
 Control terminal dimensions for consistent viewport sizing using segment settings:
@@ -330,6 +333,8 @@ Set Width 1280               # Video width
 Set Height 720               # Video height  
 Set Framerate 30             # Video framerate
 ```
+
+Caption settings are listed under [Captions](#captions).
 
 ### Mode Switching & Multiple Terminal Sessions
 
@@ -520,6 +525,127 @@ Sleep 1s
 
 `eleven:rachel`, `eleven:adam`, `eleven:josh`, `eleven:bella`, `eleven:sam`, `eleven:antoni`, `eleven:arnold`, `eleven:domi`, `eleven:elli`
 
+## Captions
+
+Captions are silent text that demorec draws on the video. They need no voice.
+See [examples/captions](examples/captions) for a complete example.
+
+```tape
+@title "Create an order"              # Allowed before the first @mode
+
+@mode terminal
+@step "Send the request"              # Counted: Step 1/2
+Type "python3 verify.py create-order"
+Enter
+@caption 5s "Wait for the job"        # Clears itself after 5s of recording
+@result "create-order"                # Reads create-order.json and shows it
+Sleep 5s
+@step 2/2 "Check the total"           # Explicit number and total
+@caption "The API echoes the payload" # A note
+Sleep 3s
+@summary 5s                           # End card (default 5s)
+```
+
+On a caption line, an unquoted `#` with spaces around it starts a comment.
+
+### Slots
+
+| Directive | Shows | Clears |
+|-----------|-------|--------|
+| `@title` | Title, top bar | Step, note and result |
+| `@step` | Step and progress, top bar | Note and result |
+| `@caption` | Note, bottom bar | The previous note |
+| `@result` | Outcome, bottom bar | The previous result |
+| `@caption clear` | | Note |
+| `@result clear` | | Result |
+| `@clear all` | | Title, step, note and result |
+
+`clear` and `all` are unquoted. `@caption "clear"` shows the word. Captions stay
+across mode switches. Steps without `n/total` are counted per title.
+
+### Settings
+
+A setting takes one value. Put a value with spaces in quotes.
+
+| Setting | Values | Default |
+|---------|--------|---------|
+| `Set CaptionTheme` | `dark`, `light` | `dark` |
+| `Set CaptionFont` | CSS font family | `sans-serif` |
+| `Set CaptionFontSize` | Pixels | 3% of the height |
+| `Set CaptionAccent` | `#RRGGBB` | `#3b82f6` |
+| `Set CaptionLayout` | `fit`, `expand` | `fit` |
+| `Set CaptionMinDuration` | Time, such as `3s` | Not set |
+| `Set CaptionResultTimeout` | Time | `30s` |
+
+- A top bar exists only if the script has a title or step. A bottom bar exists
+  only if it has a note or result. Bar heights do not change during a video.
+- `fit` keeps `Width` x `Height` and scales the capture between the bars.
+  `expand` keeps the capture size and makes the video taller. The page and the
+  terminal have the same size in both.
+- `CaptionMinDuration` freezes frames after recording, so every caption is
+  visible that long. A freeze always shows the mode block where the caption
+  started, even if the caption continues into the next one. The recorded
+  commands are not delayed. Narration moves with the freezes. Without it, every
+  caption is still on at least one video frame. If necessary, demorec freezes
+  about one frame. demorec also warns about captions shown for less than 3s.
+- Text wraps to at most three lines. demorec rejects a title, step or note that
+  does not fit before it records. The same applies to a result id that cannot be
+  drawn whole and to a summary card that does not fit. It never cuts text.
+
+### Verifier results
+
+demorec does not run verifiers. A script that uses `@result` gets a new results
+directory beside the video, such as `demo.results-ab12cd34/`, which is kept.
+Terminal sessions receive its path in `DEMOREC_RESULTS_DIR`. Your verifier
+writes `<id>.json` there:
+
+```json
+{
+  "id": "create-order",
+  "status": "PASS",
+  "message": "Order 1 holds 2 x coffee",
+  "timestamp": "2026-12-26T10:00:00Z",
+  "durationMs": 48
+}
+```
+
+`status` is `PASS`, `FAIL`, `BLOCKED` or `SKIPPED`. Write to a temporary file and
+rename it, so demorec never reads a partial file. An id starts with a letter or
+digit, contains letters, digits, `.`, `_` or `-`, and is used once per script.
+
+`@result` waits for a valid file. After `CaptionResultTimeout` the check is
+`UNVERIFIED`. demorec saves all files and then exits 1. `FAIL`, `BLOCKED` and
+`SKIPPED` exit 0. A message too long for the picture is left out of it with a
+warning, and both transcripts keep it.
+
+The `@summary` card lists the observed checks. Its outcome is the first of
+`FAIL`, `UNVERIFIED`, `BLOCKED` or `SKIPPED` that any check has. It is `PASS`
+only if at least one check ran and all passed. With no checks it is
+`UNVERIFIED`, shown as `No checks ran`, and the exit code is 0.
+
+### Output files
+
+| File | Content |
+|------|---------|
+| `demo.mp4` | Video with captions |
+| `demo.captions.srt` | Caption transcript |
+| `demo.captions.json` | Times, results and summary |
+| `demo.results-*/` | Verifier files, only with `@result` |
+
+The narration file `demo.srt` is separate and does not contain captions.
+
+If a captioned recording cannot be saved, the earlier video and transcripts stay
+unchanged. This does not cover a process that is killed while it saves.
+
+### Preview limits
+
+`demorec preview` writes `<script>.captions.json` into `--output-dir`, or
+`.demorec_preview/` by default, and makes no video. It does not preview `Run`
+commands or presentation segments. A result in a presentation segment counts as
+`UNVERIFIED`. Preview saves the caption file and then exits 1. It starts a new
+shell for each terminal segment, so a process started in one segment is not
+running in the next.
+
 ### Time Formats
 
 - Seconds: `2s`, `1.5s`
@@ -530,6 +656,7 @@ Sleep 1s
 | Variable | Description |
 |----------|-------------|
 | `ELEVENLABS_API_KEY` | ElevenLabs API key (only needed for ElevenLabs voices) |
+| `DEMOREC_RESULTS_DIR` | Set by demorec in terminal sessions for scripts that use `@result` |
 
 Edge TTS works without any API key and is recommended for most use cases.
 

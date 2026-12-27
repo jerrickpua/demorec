@@ -11,6 +11,7 @@ import asyncio
 import subprocess
 import time
 from pathlib import Path
+from uuid import uuid4
 
 from ..parser import Command, Segment
 from ..ttyd import check_ttyd, ensure_tmux_session, find_free_port, start_ttyd, stop_ttyd
@@ -29,8 +30,11 @@ class TerminalSession:
     the same shell session.
     """
 
-    def __init__(self, name: str = "default"):
+    def __init__(self, name: str = "default", env: dict[str, str] | None = None):
         self.name = name
+        self.env = env
+        # A session with its own environment must not reuse one that another run left
+        self._tmux_name = f"{name}-{uuid4().hex[:8]}" if env else name
         self.port = find_free_port()
         self._process: subprocess.Popen | None = None
 
@@ -50,8 +54,8 @@ class TerminalSession:
         if self._process is not None:
             self.port = find_free_port()
         # Ensure tmux session exists before starting ttyd
-        ensure_tmux_session(self.name)
-        self._process = start_ttyd(self.port, session_name=self.name)
+        ensure_tmux_session(self._tmux_name, self.env)
+        self._process = start_ttyd(self.port, session_name=self._tmux_name)
 
     def stop(self) -> None:
         """Stop the ttyd process and kill the tmux session."""
@@ -63,9 +67,9 @@ class TerminalSession:
                 self._process.kill()
             self._process = None
         # Also kill the tmux session
-        tmux_session = f"demorec-{self.name}"
+        target = f"=demorec-{self._tmux_name}"
         subprocess.run(
-            ["tmux", "kill-session", "-t", tmux_session],
+            ["tmux", "kill-session", "-t", target],
             capture_output=True,
         )
 
@@ -97,7 +101,8 @@ class TerminalSessionManager:
         manager.cleanup()  # Stops all sessions
     """
 
-    def __init__(self):
+    def __init__(self, env: dict[str, str] | None = None):
+        self._env = env
         self._sessions: dict[str, TerminalSession] = {}
 
     def get_or_create(self, name: str = "default") -> TerminalSession:
@@ -110,7 +115,7 @@ class TerminalSessionManager:
             The terminal session, started and ready to use.
         """
         if name not in self._sessions:
-            session = TerminalSession(name)
+            session = TerminalSession(name, self._env)
             session.start()
             self._sessions[name] = session
 
@@ -258,6 +263,7 @@ class TerminalRecorder(CommandExecutorMixin):
         self._configure_vim_rows(term_size)
         await self._clear_terminal(page)
         setup_dur = time.time() - video_start
+        self._start_caption_clock()
         return setup_dur, await self._execute_commands(page, segment)
 
     async def _create_browser_context(self, playwright, output: Path):

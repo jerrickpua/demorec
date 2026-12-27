@@ -5,8 +5,10 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from . import __version__
+from .caption_preview import PreviewOptions, preview_captions
 from .parser import Plan, parse_script
 from .preview import ScriptPreviewer, TerminalPreviewer
 from .runner import Runner
@@ -286,14 +288,46 @@ def preview(
 
         demorec preview script.demorec -o ./frames --no-frames
     """
-    segments = _get_all_segments(script)
+    plan = _parse_and_configure(script, None, None)
+    segments = _non_empty_segments(plan)
     screenshot_mode = _get_screenshot_mode(screenshots)
     capture_frames = _get_capture_frames_mode(frames, output_dir)
     has_browser = any(s.mode == "browser" for s in segments)
 
     _print_preview_header(script, rows, screenshot_mode, capture_frames, has_browser)
+    if plan.has_captions:
+        options = PreviewOptions(rows, screenshot_mode, output_dir, capture_frames)
+        _preview_captioned(plan, script, options)
+        return
+    _preview_plain(script, segments, rows, screenshot_mode, output_dir, capture_frames)
+
+
+def _preview_plain(script, segments, rows, screenshot_mode, output_dir, capture_frames):
+    """Preview a script without captions."""
     result = _run_preview(script, segments, rows, screenshot_mode, output_dir, capture_frames)
     _print_preview_results(result)
+
+
+def _preview_captioned(plan: Plan, script: Path, options: PreviewOptions):
+    """Preview a captioned script, print the caption times and report failures."""
+    try:
+        preview = preview_captions(plan, script, options)
+    except Exception as e:
+        console.print(f"[bold red]Preview error:[/] {escape(str(e))}", soft_wrap=True)
+        raise SystemExit(1)
+    _print_captions(preview)
+    _print_preview_results(preview.result)
+    if preview.unverified:
+        console.print(f"[bold red]Unverified results:[/] {', '.join(preview.unverified)}")
+        raise SystemExit(1)
+
+
+def _print_captions(preview):
+    for warning in preview.warnings:
+        console.print(f"Warning: {warning}", markup=False, soft_wrap=True)
+    for start, end, text in preview.timeline.cues():
+        console.print(f"{start:7.2f}s - {end:7.2f}s  {escape(text)}", soft_wrap=True)
+    console.print(f"Captions: {preview.export}", markup=False, soft_wrap=True)
 
 
 def _print_preview_header(script, rows, screenshot_mode, capture_frames, has_browser):
@@ -309,13 +343,12 @@ def _print_preview_header(script, rows, screenshot_mode, capture_frames, has_bro
 
 def _get_all_segments(script: Path):
     """Parse script and return all segments with commands."""
-    try:
-        plan = parse_script(script)
-    except Exception as e:
-        console.print(f"[bold red]Parse error:[/] {e}")
-        raise SystemExit(1)
+    return _non_empty_segments(_parse_and_configure(script, None, None))
 
-    segments = [s for s in plan.segments if s.commands]
+
+def _non_empty_segments(plan: Plan):
+    """Return the segments that have commands or captions."""
+    segments = [s for s in plan.segments if s.commands or s.captions]
     if not segments:
         console.print("[bold red]Error:[/] No segments with commands found in script")
         raise SystemExit(1)

@@ -66,6 +66,7 @@ class PresentationRecorder(CommandExecutorMixin):
 
         async with async_playwright() as p:
             context, page = await self._create_browser_context(p, output)
+            self._start_caption_clock()
             await page.goto(self._file_url(), wait_until="load")
             await asyncio.sleep(0.5)
             timestamps = await self._execute_commands_with_timing(page, segment)
@@ -101,7 +102,7 @@ class PresentationRecorder(CommandExecutorMixin):
         start = time.time()
 
         for idx, cmd in enumerate(segment.commands):
-            await self._handle_narration_before(idx)
+            await self._begin_command(segment, idx)
             cmd_start = time.time() - start
 
             await self._execute_command(page, cmd)
@@ -112,6 +113,7 @@ class PresentationRecorder(CommandExecutorMixin):
             timestamps[idx] = (cmd_start, time.time() - start)
             await self._handle_narration_after(idx)
 
+        await self._reach_captions(segment, len(segment.commands))
         return timestamps
 
     async def _smart_wait(self, cmd: Command, cmd_idx: int):

@@ -124,6 +124,7 @@ class BrowserRecorder(CommandExecutorMixin):
 
         async with async_playwright() as p:
             context, page = await self._create_browser_context(p, output)
+            self._start_caption_clock()
             timestamps = await self._execute_commands(page, segment)
             await context.close()
 

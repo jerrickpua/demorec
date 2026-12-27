@@ -180,8 +180,12 @@ The `Runner` orchestrates the recording pipeline:
 2. **Narration phase**: Pre-generates all TTS audio clips
 3. **Recording phase**: Records each segment, tracking command timestamps
 4. **Concat phase**: Joins segments with FFmpeg
-5. **Subtitle phase**: Generates SRT file from narration timing
-6. **Audio phase**: Mixes narration audio at correct timestamps
+5. **Caption phase**: Draws captions on the video, writes their transcripts and
+   moves narration past any frozen frames. It runs only for captioned scripts.
+6. **Subtitle phase**: Generates SRT file from narration timing
+7. **Audio phase**: Mixes narration audio at correct timestamps
+8. **Save phase**: A captioned run builds its files in the temporary directory.
+   `publish.py` then puts them in place as a set.
 
 ```python
 class Runner:
@@ -194,6 +198,24 @@ class Runner:
         timestamps = recorder.record(segment, output, timed_narrations)
         self._update_narration_times(timed_narrations, timestamps, time_offset)
 ```
+
+### Captions
+
+Captions are data attached to positions in a segment (`Segment.captions`), not
+commands. Command indexes, narration and checkpoints are therefore unchanged.
+
+| Module | Owns |
+|--------|------|
+| `caption_script.py` | Directive and setting syntax |
+| `check_results.py` | Validation of verifier JSON and the summary |
+| `caption_timeline.py` | Slot state, times, freezes and transcripts |
+| `caption_render.py` | Text layout in Chromium and FFmpeg composition |
+| `caption_preview.py` | Caption-aware preview run |
+| `publish.py` | Saving the files of a captioned run as a set |
+
+Chromium renders the text. It wraps words and detects overflow before recording,
+and it does not depend on FFmpeg being built with `drawtext`. The text is drawn
+outside the captured page, so it cannot change the tested page.
 
 ---
 
@@ -407,8 +429,10 @@ class TerminalSession:
 
 When ttyd is started with a session name, it runs:
 ```bash
-tmux attach-session -t demorec-{session_name}
+tmux attach-session -t =demorec-{session_name}
 ```
+
+The `=` in the target prevents a match with a session whose name is longer.
 
 This means:
 - The tmux session persists when ttyd disconnects
@@ -465,7 +489,7 @@ def _create_tmux_session(tmux_session: str):
     ]
     subprocess.run(cmd, env=make_clean_env())
     # Also disable tmux status bar
-    subprocess.run(["tmux", "set-option", "-t", tmux_session, "status", "off"])
+    subprocess.run(["tmux", "set-option", "-t", f"={tmux_session}:", "status", "off"])
 ```
 
 This avoids PS1JSON artifacts from OpenHands environments and ensures consistent prompt display.

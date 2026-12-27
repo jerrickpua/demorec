@@ -6,6 +6,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from .caption_script import (
+    CAPTION_DIRECTIVES,
+    Caption,
+    CaptionSettings,
+    check_result_ids,
+    number_steps,
+    parse_caption,
+    set_caption_setting,
+    set_summary,
+)
+from .tokens import _Tokenizer as _Tokenizer
+from .tokens import parse_string as parse_string
+from .tokens import parse_time as parse_time
+from .tokens import strip_comment
+from .tokens import tokenize_line as tokenize_line
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,6 +57,8 @@ class Segment:
     submode: str | None = None  # Tool-specific submode (e.g., "vim", "openhands")
     commands: list[Command] = field(default_factory=list)
     narrations: dict[int, Narration] = field(default_factory=dict)  # command_index -> narration
+    # Command index before which the captions apply; len(commands) means after the last
+    captions: dict[int, list[Caption]] = field(default_factory=dict)
     # Terminal-specific settings
     size: Literal["large", "medium", "small", "tiny"] | None = None  # Display size preset
     rows: int | None = None  # Explicit row count (overrides size preset)
@@ -62,108 +80,17 @@ class Plan:
     framerate: int = 30
     voice: str | None = None
     segments: list[Segment] = field(default_factory=list)
+    captions: CaptionSettings = field(default_factory=CaptionSettings)
 
+    @property
+    def has_captions(self) -> bool:
+        summary = self.captions.summary_seconds
+        return bool(summary) or any(segment.captions for segment in self.segments)
 
-def parse_time(s: str) -> float:
-    """Parse a time string like '2s' or '500ms' to seconds."""
-    s = s.strip().lower()
-    if s.endswith("ms"):
-        return float(s[:-2]) / 1000
-    elif s.endswith("s"):
-        return float(s[:-1])
-    elif s.endswith("m"):
-        return float(s[:-1]) * 60
-    else:
-        return float(s)
-
-
-def parse_string(s: str) -> str:
-    """Parse a quoted string, handling escapes."""
-    if not s:
-        return s
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        s = s[1:-1]
-    # Handle escape sequences
-    s = s.replace("\\n", "\n")
-    s = s.replace("\\t", "\t")
-    s = s.replace('\\"', '"')
-    s = s.replace("\\'", "'")
-    s = s.replace("\\\\", "\\")
-    return s
-
-
-class _Tokenizer:
-    """Stateful tokenizer for parsing lines with quoted strings."""
-
-    def __init__(self, line: str):
-        self.line = line
-        self.tokens: list[str] = []
-        self.current = ""
-        self.in_quotes = False
-        self.quote_char: str | None = None
-        self.i = 0
-
-    def _handle_escape(self) -> bool:
-        """Handle escape sequence. Returns True if processed."""
-        if self.line[self.i] == "\\" and self.i + 1 < len(self.line):
-            self.current += self.line[self.i : self.i + 2]
-            self.i += 2
-            return True
-        return False
-
-    def _close_quote(self):
-        """Close current quoted string."""
-        self.current += self.line[self.i]
-        self.tokens.append(self.current)
-        self.current = ""
-        self.in_quotes = False
-
-    def _open_quote(self, char: str):
-        """Start a new quoted string."""
-        if self.current:
-            self.tokens.append(self.current)
-        self.current = char
-        self.in_quotes = True
-        self.quote_char = char
-
-    def _flush_token(self):
-        """Flush current token if non-empty."""
-        if self.current:
-            self.tokens.append(self.current)
-            self.current = ""
-
-    def tokenize(self) -> list[str]:
-        """Tokenize the line and return list of tokens."""
-        while self.i < len(self.line):
-            self._process_char(self.line[self.i])
-            self.i += 1
-        self._flush_token()
-        return self.tokens
-
-    def _process_char(self, c: str):
-        """Process a single character."""
-        if self.in_quotes:
-            self._process_quoted_char(c)
-        elif c in ('"', "'"):
-            self._open_quote(c)
-        elif c.isspace():
-            self._flush_token()
-        else:
-            self.current += c
-
-    def _process_quoted_char(self, c: str):
-        """Process a character inside quotes."""
-        if self._handle_escape():
-            self.i -= 1  # Will be incremented by caller
-        elif c == self.quote_char:
-            self._close_quote()
-        else:
-            self.current += c
-
-
-def tokenize_line(line: str) -> list[str]:
-    """Split a line into tokens, respecting quoted strings."""
-    return _Tokenizer(line).tokenize()
+    @property
+    def uses_results(self) -> bool:
+        groups = [group for segment in self.segments for group in segment.captions.values()]
+        return any(caption.kind == "result" for group in groups for caption in group)
 
 
 @dataclass
@@ -174,6 +101,7 @@ class _ParseContext:
     current_segment: Segment | None = None
     pending_narration: Narration | None = None
     in_settings_mode: bool = False  # True after @mode until blank line or ---
+    lead_captions: list[Caption] = field(default_factory=list)  # seen before any segment
 
 
 def _parse_comment(line: str, line_num: int, ctx: _ParseContext) -> bool:
@@ -344,7 +272,37 @@ def parse_script(path: Path) -> Plan:
         for line_num, line in enumerate(f, 1):
             _parse_line(line.strip(), line_num, ctx)
 
+    _place_lead_captions(ctx)
+    captions = _ordered_captions(ctx.plan)
+    number_steps(captions)
+    check_result_ids(captions)
     return ctx.plan
+
+
+def _ordered_captions(plan: Plan) -> list[Caption]:
+    """Return all captions in the order the recording reaches them."""
+    return [
+        c for seg in plan.segments for index in sorted(seg.captions) for c in seg.captions[index]
+    ]
+
+
+def _add_caption(caption: Caption, ctx: _ParseContext):
+    """Attach a caption before the next command of the current segment."""
+    segment = ctx.current_segment
+    if segment is None:
+        ctx.lead_captions.append(caption)
+        return
+    segment.captions.setdefault(len(segment.commands), []).append(caption)
+
+
+def _place_lead_captions(ctx: _ParseContext):
+    """Put captions written before the first segment at its start."""
+    if not ctx.lead_captions:
+        return
+    if not ctx.plan.segments:
+        raise ValueError("Captions need at least one segment")
+    captions = ctx.plan.segments[0].captions
+    captions[0] = ctx.lead_captions + captions.get(0, [])
 
 
 def _parse_line(line: str, line_num: int, ctx: _ParseContext):  # length-ok
@@ -365,8 +323,25 @@ def _parse_line(line: str, line_num: int, ctx: _ParseContext):  # length-ok
         _dispatch_command(tokens, line_num, ctx)
 
 
+def _dispatch_caption(tokens: list[str], line_num: int, ctx: _ParseContext) -> bool:
+    """Handle a caption directive or setting. Return whether the line was one."""
+    name, *args = strip_comment(tokens)
+    if name == "@summary":
+        set_summary(ctx.plan.captions, args, line_num)
+    elif name in CAPTION_DIRECTIVES:
+        _add_caption(parse_caption(name, args, line_num), ctx)
+    elif name == "Set" and args and args[0].lower().startswith("caption"):
+        setting, *values = [parse_string(arg) for arg in args]
+        set_caption_setting(ctx.plan.captions, setting, values, line_num)
+    else:
+        return False
+    return True
+
+
 def _dispatch_command(tokens: list[str], line_num: int, ctx: _ParseContext):  # length-ok
     """Dispatch a parsed command to the appropriate handler."""
+    if _dispatch_caption(tokens, line_num, ctx):
+        return
     cmd_name, cmd_args = tokens[0], [parse_string(t) for t in tokens[1:]]
 
     # Global directives
@@ -379,7 +354,6 @@ def _dispatch_command(tokens: list[str], line_num: int, ctx: _ParseContext):  # 
     if cmd_name == "@mode":
         _handle_mode_switch(cmd_args, ctx)
         return
-
     # Settings mode: handle segment settings after @mode
     if ctx.in_settings_mode:
         name_lower = cmd_name.lower()

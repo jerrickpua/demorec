@@ -148,3 +148,18 @@ async def setup_container(
         SETUP_CONTAINER_JS,
         {"fontSize": font_size, "fontFamily": font_family},
     )
+
+
+async def open_terminal_page(browser: Any, port: int, size: dict, rows: int) -> Any:
+    """Open the ttyd page, fit the terminal to the rows and clear it."""
+    context = await browser.new_context(viewport=size)
+    page = await context.new_page()
+    await page.goto(f"http://localhost:{port}", wait_until="networkidle")
+    await page.wait_for_selector(".xterm-screen", timeout=10000)
+    await page.wait_for_function("() => window.term !== undefined", timeout=10000)
+    await asyncio.sleep(0.3)
+    await setup_container(page)
+    await fit_to_rows(page, rows, max_iterations=10, delay=0.1)
+    await page.keyboard.press("Control+l")
+    await asyncio.sleep(0.3)
+    return page

@@ -15,14 +15,20 @@ from .audio import (
     run_ffmpeg,
     write_concat_file,
 )
+from .caption_render import burn_in, check_layout
+from .caption_timeline import EVENT_GAP, CaptionTrack
 from .modes import vim as vim_module
 from .modes.browser import BrowserRecorder
 from .modes.presentation import PresentationRecorder
 from .modes.terminal import TerminalRecorder, TerminalSessionManager
 from .parser import Plan, Segment
+from .publish import publish
 from .tts import get_audio_duration, get_tts_engine
 
 console = Console()
+
+# A caption shown for less than this is hard to read
+SHORT_CAPTION_SECONDS = 3.0
 
 
 @dataclass
@@ -48,6 +54,8 @@ class Runner:
         self.has_narration = any(seg.narrations for seg in plan.segments)
         # Session manager for persistent terminal sessions across mode switches
         self._session_manager = TerminalSessionManager()
+        self._captions = None  # CaptionTrack, set by _start_captions
+        self._export = plan.output  # a captioned run builds its files elsewhere first
 
     def _uses_vim_submode(self) -> bool:
         """Check if any segment uses vim submode or vim primitives."""
@@ -76,17 +84,28 @@ class Runner:
                 errors.append(
                     "Marp CLI not found. Install with: npm install -g @marp-team/marp-cli"
                 )
+        errors.extend(check_layout(self.plan) if self.plan.has_captions else [])
         return errors
 
     def run(self):
         """Execute the full recording pipeline."""
         with self._create_progress() as progress:
             self._run_preflight_phase(progress)
+            self._start_captions()
             self._run_narration_phase(progress)
             self._run_recording_phase(progress)
             concat_output = self._run_concat_phase(progress)
+            concat_output = self._run_caption_phase(progress, concat_output)
             self._run_subtitle_phase(progress)
             self._run_audio_phase(progress, concat_output)
+            self._publish()
+        self._reject_unverified()
+
+    def _reject_unverified(self):
+        """Fail the run, after all files are saved, if a result could not be read."""
+        if self._captions and self._captions.unverified:
+            ids = ", ".join(self._captions.unverified)
+            raise RuntimeError(f"Saved {self.plan.output}. Unverified results: {ids}")
 
     def _create_progress(self):
         """Create a progress display context."""
@@ -106,6 +125,24 @@ class Runner:
                 console.print(f"[red]Preflight error:[/red] {error}")
             raise RuntimeError("Preflight checks failed")
         progress.update(task, completed=True)
+
+    def _start_captions(self):
+        """Create the caption track, with a fresh results directory if it is needed."""
+        if not self.plan.has_captions:
+            return
+        self._export = self.temp_dir / "export" / self.plan.output.name
+        self._export.parent.mkdir()
+        results_dir = self._create_results_dir() if self.plan.uses_results else None
+        if results_dir:
+            env = {"DEMOREC_RESULTS_DIR": str(results_dir)}
+            self._session_manager = TerminalSessionManager(env)  # no session exists yet
+        self._captions = CaptionTrack(results_dir, self.plan.captions.result_timeout)
+
+    def _create_results_dir(self) -> Path:
+        output = self.plan.output.absolute()
+        results_dir = Path(tempfile.mkdtemp(prefix=f"{output.stem}.results-", dir=output.parent))
+        console.print(f"Verifier results: {results_dir}", markup=False, soft_wrap=True)
+        return results_dir
 
     def _run_narration_phase(self, progress):
         """Generate narration audio if needed."""
@@ -136,11 +173,49 @@ class Runner:
             return concat_output
         return self.segment_files[0]
 
+    def _run_caption_phase(self, progress, video: Path) -> Path:
+        """Burn captions into the video and write the transcript."""
+        if not self._captions:
+            return video
+        task = progress.add_task("Adding captions...", total=None)
+        timeline = self._captions.finish(get_duration(video), self._minimum_shown())
+        captioned = self._burn_captions(video, timeline)
+        timeline.retime()
+        timeline.write(self._export)
+        progress.update(task, completed=True)
+        self._warn_short_captions(timeline)
+        return captioned
+
+    def _minimum_shown(self) -> float:
+        """Every caption is on at least one frame, however short its recorded time."""
+        one_frame = 1 / self.plan.framerate + EVENT_GAP
+        return max(one_frame, self.plan.captions.min_duration or 0)
+
+    def _burn_captions(self, video: Path, timeline) -> Path:
+        """Add the end card if asked, then draw the captions on a copy of the video."""
+        if self.plan.captions.summary_seconds:
+            timeline.add_card(self.plan.captions.summary_seconds)
+        captioned = self.temp_dir / "captioned.mp4"
+        self._warn_omitted(burn_in(video, timeline, self.plan, captioned))
+        return captioned
+
+    def _warn_omitted(self, ids: list[str]):
+        for check_id in ids:
+            warning = f"Warning: the {check_id} message does not fit and is only in the transcripts"
+            console.print(warning, markup=False, soft_wrap=True)
+
+    def _warn_short_captions(self, timeline):
+        if self.plan.captions.min_duration:
+            return  # holds already show every caption long enough
+        for caption, length in timeline.short_captions(SHORT_CAPTION_SECONDS):
+            where = f"short caption on line {caption.line_num} ({length:.1f}s)"
+            console.print(f"Warning: {where}: {caption.text}", markup=False, soft_wrap=True)
+
     def _run_subtitle_phase(self, progress):
         """Generate SRT subtitles if we have narration."""
         if self.timed_narrations:
             task = progress.add_task("Generating subtitles...", total=None)
-            srt_path = self.plan.output.with_suffix(".srt")
+            srt_path = self._export.with_suffix(".srt")
             generate_srt(self.timed_narrations, srt_path)
             progress.update(task, completed=True)
 
@@ -148,10 +223,16 @@ class Runner:
         """Mix audio or copy final output."""
         if self.timed_narrations:
             task = progress.add_task("Mixing audio...", total=None)
-            mix_audio_timed(concat_output, self.timed_narrations, self.plan.output)
+            mix_audio_timed(concat_output, self.timed_narrations, self._export)
             progress.update(task, completed=True)
         else:
-            shutil.copy(concat_output, self.plan.output)
+            shutil.copy(concat_output, self._export)
+
+    def _publish(self):
+        """Save the files of a captioned run as a set."""
+        if self._captions:
+            built = sorted(self._export.parent.iterdir())
+            publish({path: self.plan.output.parent / path.name for path in built})
 
     def _generate_narration(self):
         """Pre-generate all narration audio clips and get durations."""
@@ -188,9 +269,18 @@ class Runner:
         """Record a single segment and return its duration."""
         timed_narrations = segment.timed_narrations
         recorder = self._create_recorder(segment)
+        self._attach_captions(recorder, time_offset)
         timestamps = recorder.record(segment, output, timed_narrations)
         self._update_narration_times(timed_narrations, timestamps, time_offset)
-        return get_duration(output)
+        duration = get_duration(output)
+        if self._captions:
+            self._captions.end_segment(duration)
+        return duration
+
+    def _attach_captions(self, recorder, time_offset: float):
+        if self._captions:
+            self._captions.start_segment(time_offset)
+            recorder.captions = self._captions
 
     def _create_recorder(self, segment: Segment):
         """Create appropriate recorder for segment mode."""

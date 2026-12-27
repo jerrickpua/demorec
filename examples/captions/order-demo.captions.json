@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "duration": 46.04,
+  "captions": [
+    {
+      "kind": "title",
+      "text": "Create an order and check the discount",
+      "start": 0.001,
+      "end": 41.04
+    },
+    {
+      "kind": "step",
+      "text": "Open the order form",
+      "start": 4.32,
+      "end": 7.32,
+      "number": 1,
+      "total": 5
+    },
+    {
+      "kind": "step",
+      "text": "Send the order through the REST API",
+      "start": 7.32,
+      "end": 21.891,
+      "number": 2,
+      "total": 5
+    },
+    {
+      "kind": "note",
+      "text": "The response echoes the payload and gives the time the app received it",
+      "start": 18.888,
+      "end": 21.891
+    },
+    {
+      "kind": "step",
+      "text": "Verify the stored order",
+      "start": 21.891,
+      "end": 30.36,
+      "number": 3,
+      "total": 5
+    },
+    {
+      "kind": "result",
+      "text": "create-order",
+      "start": 26.691,
+      "end": 30.36,
+      "id": "create-order",
+      "status": "PASS",
+      "message": "Order 1 holds 2 x coffee, sent 2 x coffee",
+      "timestamp": "2026-12-26T15:30:09+00:00",
+      "durationMs": 50.9
+    },
+    {
+      "kind": "step",
+      "text": "Return to the browser and find the order",
+      "start": 30.36,
+      "end": 34.12,
+      "number": 4,
+      "total": 5
+    },
+    {
+      "kind": "step",
+      "text": "Verify the 10% discount",
+      "start": 34.12,
+      "end": 41.04,
+      "number": 5,
+      "total": 5
+    },
+    {
+      "kind": "note",
+      "text": "This check fails on purpose: the app charges the full price",
+      "start": 34.121,
+      "end": 41.04
+    },
+    {
+      "kind": "result",
+      "text": "order-discount",
+      "start": 37.912,
+      "end": 41.04,
+      "id": "order-discount",
+      "status": "FAIL",
+      "message": "Total is 9.00, expected 8.10 after the discount",
+      "timestamp": "2026-12-26T15:30:47+00:00",
+      "durationMs": 68.0
+    }
+  ],
+  "summary": {
+    "outcome": "FAIL",
+    "counts": {
+      "PASS": 1,
+      "FAIL": 1,
+      "BLOCKED": 0,
+      "SKIPPED": 0,
+      "UNVERIFIED": 0
+    },
+    "checks": [
+      {
+        "id": "create-order",
+        "status": "PASS",
+        "message": "Order 1 holds 2 x coffee, sent 2 x coffee",
+        "timestamp": "2026-12-26T15:30:09+00:00",
+        "durationMs": 50.9
+      },
+      {
+        "id": "order-discount",
+        "status": "FAIL",
+        "message": "Total is 9.00, expected 8.10 after the discount",
+        "timestamp": "2026-12-26T15:30:47+00:00",
+        "durationMs": 68.0
+      }
+    ]
+  }
+}

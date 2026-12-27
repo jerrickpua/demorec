@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .caption_timeline import captioned_commands
 from .frame_capture import (
     FrameCaptureState,
     capture_frame,
@@ -20,7 +21,7 @@ from .frame_capture import (
 )
 from .stage import Checkpoint
 from .ttyd import find_ttyd, start_ttyd, stop_ttyd
-from .xterm import fit_to_rows, get_buffer_state, setup_container
+from .xterm import fit_to_rows, get_buffer_state, open_terminal_page, setup_container
 
 
 @dataclass
@@ -67,6 +68,9 @@ def build_preview_result(
 class TerminalPreviewer:
     """Previews a terminal recording, verifying checkpoints."""
 
+    captions = None  # CaptionTrack of a captioned preview
+    ttyd_env = None
+
     def __init__(
         self,
         rows: int = 30,
@@ -105,7 +109,7 @@ class TerminalPreviewer:
         find_ttyd()  # Validate ttyd exists (raises if not)
         port = 7682
 
-        self._ttyd_process = start_ttyd(port)
+        self._ttyd_process = start_ttyd(port, env=self.ttyd_env)
         await asyncio.sleep(0.5)
 
         try:
@@ -137,7 +141,7 @@ class TerminalPreviewer:
         checkpoint_map = {cp.command_index: cp for cp in checkpoints}
         await self._init_frame_capture(page)
 
-        for cmd_idx, cmd in enumerate(segment.commands):
+        async for cmd_idx, cmd in captioned_commands(self.captions, segment):
             await self._execute_command(page, cmd)
             await self._maybe_capture_frame(page)
             result = await self._maybe_verify_checkpoint(
@@ -342,6 +346,9 @@ class ScriptPreviewer:
     Maintains continuous frame numbering across mode switches.
     """
 
+    captions = None  # CaptionTrack of a captioned preview
+    ttyd_env = None
+
     def __init__(
         self,
         rows: int = 30,
@@ -397,7 +404,7 @@ class ScriptPreviewer:
         find_ttyd()
         port = 7682
 
-        self._ttyd_process = start_ttyd(port)
+        self._ttyd_process = start_ttyd(port, env=self.ttyd_env)
         await asyncio.sleep(0.5)
 
         try:
@@ -424,21 +431,12 @@ class ScriptPreviewer:
 
     async def _setup_terminal_page(self, browser, port: int):
         """Set up browser page for terminal viewing."""
-        context = await browser.new_context(viewport={"width": self.width, "height": self.height})
-        page = await context.new_page()
-        await page.goto(f"http://localhost:{port}", wait_until="networkidle")
-        await page.wait_for_selector(".xterm-screen", timeout=10000)
-        await page.wait_for_function("() => window.term !== undefined", timeout=10000)
-        await asyncio.sleep(0.3)
-        await setup_container(page)
-        await fit_to_rows(page, self.rows, max_iterations=10, delay=0.1)
-        await page.keyboard.press("Control+l")
-        await asyncio.sleep(0.3)
-        return page
+        size = {"width": self.width, "height": self.height}
+        return await open_terminal_page(browser, port, size, self.rows)
 
     async def _execute_terminal_commands(self, page, segment) -> list[CheckpointResult]:
         """Execute terminal commands with frame capture."""
-        for cmd in segment.commands:
+        async for _, cmd in captioned_commands(self.captions, segment):
             await dispatch_terminal_command(page, cmd)
             await asyncio.sleep(0.05)
             if self._state.capture_frames and self._state.frames_dir:
@@ -470,7 +468,7 @@ class ScriptPreviewer:
         """Execute browser commands with frame capture."""
         from .modes.browser import BROWSER_COMMANDS
 
-        for cmd in segment.commands:
+        async for _, cmd in captioned_commands(self.captions, segment):
             handler = BROWSER_COMMANDS.get(cmd.name)
             if handler:
                 await handler(page, cmd)

@@ -39,6 +39,23 @@ class CommandExecutorMixin:
     """Mixin providing shared command execution with timing and narration support."""
 
     _timed_narrations: dict  # Must be defined by subclass
+    captions = None  # CaptionTrack, set by Runner when the script has captions
+
+    def _start_caption_clock(self):
+        if self.captions:
+            self.captions.start_clock()
+
+    def _mark_speech(self, narration):
+        if self.captions:
+            self.captions.mark_speech(narration)
+
+    async def _reach_captions(self, segment: Segment, index: int):
+        if self.captions:
+            await self.captions.reach(segment.captions.get(index, []))
+
+    async def _begin_command(self, segment: Segment, idx: int):
+        await self._reach_captions(segment, idx)
+        await self._handle_narration_before(idx)
 
     async def _execute_command(self, page, cmd):
         """Execute a single command. Must be implemented by subclass."""
@@ -50,22 +67,26 @@ class CommandExecutorMixin:
         start = time.time()
 
         for idx, cmd in enumerate(segment.commands):
-            await self._handle_narration_before(idx)
+            await self._begin_command(segment, idx)
             cmd_start = time.time() - start
             await self._execute_command(page, cmd)
             timestamps[idx] = (cmd_start, time.time() - start)
             await self._handle_narration_after(idx)
 
+        await self._reach_captions(segment, len(segment.commands))
         return timestamps
 
     async def _handle_narration_before(self, cmd_idx: int):
-        """Wait for 'before' narration if present."""
+        """Wait for 'before' narration if present, then mark where the speech belongs."""
         narration = self._timed_narrations.get(cmd_idx)
         if narration and narration.mode == "before":
             await asyncio.sleep(narration.duration)
+        if narration and narration.mode != "after":
+            self._mark_speech(narration)
 
     async def _handle_narration_after(self, cmd_idx: int):
         """Wait for 'after' narration if present."""
         narration = self._timed_narrations.get(cmd_idx)
         if narration and narration.mode == "after":
+            self._mark_speech(narration)
             await asyncio.sleep(narration.duration)
